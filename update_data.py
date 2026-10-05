@@ -2248,6 +2248,70 @@ def fetch_fear_greed() -> dict:
     return {"score": 0, "rating": "neutral"}
 
 
+def fetch_pgi() -> dict:
+    """Potential Growth Indicator — kassa i penningmarknadsfonder / börsvärde.
+
+    Replikerar Fools PGI exakt på kvartalsbasis (validerad 2026-10-05:
+    Q2 2026 = 10,16 % mot Fools 10,16 %): FRED MMMFFAQ027S (MMF-tillgångar,
+    Z.1) ÷ NCBEILQ027S (icke-finansiella bolags börsvärde, Z.1).
+    Mellan kvartalen görs en nowcast: ankaret justeras med S&P 500:s rörelse
+    sedan kvartalsskiftet (MMF-stocken rör sig långsamt; nämnaren är den
+    dominanta rörelsen). Band enligt Fool: >11,5 ivrig · 9,5–11,5 neutral."""
+    try:
+        import csv as _csv
+
+        def _fred(sid):
+            r = requests.get(
+                f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}",
+                timeout=20,
+            )
+            out = []
+            for row in _csv.reader(io.StringIO(r.text)):
+                if len(row) == 2 and row[0][:1].isdigit() and row[1] not in ("", "."):
+                    out.append((row[0], float(row[1])))
+            return out
+
+        mmf = dict(_fred("MMMFFAQ027S"))
+        eq = dict(_fred("NCBEILQ027S"))
+        common = sorted(set(mmf) & set(eq))
+        if not common:
+            return {}
+        history = [
+            [d, round(100 * mmf[d] / eq[d], 2)] for d in common if d >= "1990-01-01"
+        ]
+        a_date = common[-1]
+        anchor = round(100 * mmf[a_date] / eq[a_date], 2)
+        ay, am = int(a_date[:4]), int(a_date[5:7])
+        # FRED-datumet är kvartalets FÖRSTA dag; värdet gäller kvartalets slut.
+        qend_m = am + 3
+        qend = f"{ay + (qend_m - 1) // 12}-{(qend_m - 1) % 12 + 1:02d}-01"
+        value, as_of = anchor, a_date
+        try:
+            h = yf.Ticker("^GSPC").history(start=qend)
+            if len(h) >= 2:
+                ref, cur = float(h["Close"].iloc[0]), float(h["Close"].iloc[-1])
+                # MMF-stocken växer trendmässigt (~2 %/kvartal) — driftjustera
+                # täljaren med senaste kvartalstakten, annars biasar nowcasten lågt.
+                qoq = mmf[common[-1]] / mmf[common[-2]] if len(common) >= 2 else 1.0
+                days = (h.index[-1].date() - h.index[0].date()).days
+                drift = qoq ** (days / 91.0)
+                value = round(anchor * drift * ref / cur, 2)
+                as_of = str(h.index[-1].date())
+        except Exception as e:
+            print(f"  PGI-nowcast föll ({e}) — använder kvartalsankaret")
+        print(f"  PGI: {value} % (ankare {anchor} % {ay}Q{(am - 1) // 3 + 1})")
+        return {
+            "value": value,
+            "as_of": as_of,
+            "anchor_value": anchor,
+            "anchor_quarter": f"{ay}Q{(am - 1) // 3 + 1}",
+            "history": history,
+        }
+    except Exception as e:
+        print(f"  FEL: Kunde inte hämta PGI: {e}")
+    return {}
+
+
 def build_weekly_summary(stocks: list, portfolio: dict, indices: dict) -> dict:
     """Bygg en veckosammanfattning för helgvisning."""
     now = datetime.now(TZ_STOCKHOLM)
@@ -2897,6 +2961,9 @@ def main():
     print("\nHämtar Fear & Greed Index...")
     fear_greed = fetch_fear_greed()
 
+    print("\nHämtar PGI (FRED)...")
+    pgi = fetch_pgi()
+
     print("\nHämtar portföljvärde från Excel...")
     portfolio = fetch_portfolio_value()
     if portfolio:
@@ -3164,6 +3231,7 @@ def main():
         "indices": indices,
         "commodities": commodities,
         "fear_greed": fear_greed,
+        "pgi": pgi,
         "portfolio": portfolio,
         "stocks": stocks_sorted,
         "focus_stocks": focus_data,
