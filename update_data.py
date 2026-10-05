@@ -2299,6 +2299,41 @@ def fetch_pgi() -> dict:
                 as_of = str(h.index[-1].date())
         except Exception as e:
             print(f"  PGI-nowcast föll ({e}) — använder kvartalsankaret")
+        # Veckoserie (senaste ~6 åren): kvartalsankare + S&P 500:s veckorörelse +
+        # MMF-drift — samma nowcast-formel applicerad retroaktivt vecka för vecka.
+        # Fångar nämnardrivna spikar (feb 2025: börskorrektion → PGI ~14 %) som
+        # kvartalsserien slätar ut. Märks som skattning i appen.
+        weekly = []
+        try:
+            from datetime import date as _date, timedelta as _td
+            anchors = []
+            for d in common:
+                y2, m2 = int(d[:4]), int(d[5:7])
+                qm = m2 + 3
+                qe = _date(y2 + (qm - 1) // 12, (qm - 1) % 12 + 1, 1) - _td(days=1)
+                anchors.append((qe, 100 * mmf[d] / eq[d], mmf[d]))
+            lo_cut = _date.today() - _td(days=6 * 365 + 120)
+            hw = yf.Ticker("^GSPC").history(period="7y", interval="1wk")
+            spx = [(ts.date(), float(c)) for ts, c in zip(hw.index, hw["Close"])]
+            for wd, wc in spx:
+                if wd < lo_cut:
+                    continue
+                pri = [j for j, a in enumerate(anchors) if a[0] <= wd]
+                if not pri:
+                    continue
+                i = pri[-1]
+                qe, v_q, m_q = anchors[i]
+                ref = next((c for d2, c in spx if d2 >= qe), None)
+                if not ref:
+                    continue
+                qoq2 = m_q / anchors[i - 1][2] if i > 0 else 1.0
+                dr = qoq2 ** (((wd - qe).days) / 91.0)
+                weekly.append([wd.isoformat(), round(v_q * dr * ref / wc, 2)])
+            if weekly and as_of and weekly[-1][0] < as_of:
+                weekly.append([as_of, value])
+            print(f"  PGI veckoserie: {len(weekly)} punkter")
+        except Exception as e:
+            print(f"  PGI veckoserie föll ({e}) — kvartalsserien räcker")
         print(f"  PGI: {value} % (ankare {anchor} % {ay}Q{(am - 1) // 3 + 1})")
         return {
             "value": value,
@@ -2306,6 +2341,7 @@ def fetch_pgi() -> dict:
             "anchor_value": anchor,
             "anchor_quarter": f"{ay}Q{(am - 1) // 3 + 1}",
             "history": history,
+            "history_weekly": weekly,
         }
     except Exception as e:
         print(f"  FEL: Kunde inte hämta PGI: {e}")
