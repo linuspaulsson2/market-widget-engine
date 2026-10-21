@@ -3057,6 +3057,17 @@ def main():
     NEWS_ENABLED = False  # Nyheter genereras av daglig Claude Code-rutin (Max-abonnemang), inte API
     NEWS_REFRESH_HOURS = 20  # nyheter (och smart news) uppdateras ~en gång/dygn
     _prev_gist = _read_prev_public()
+    # PGI carry-forward: när FRED inte svarar (underhåll 2026-10-21) returnerar
+    # fetch_pgi {} — skriv aldrig en tom PGI till gisten (appen föll på det).
+    # Behåll förra körningens värde om det var giltigt, annars utelämna fältet.
+    if not (isinstance(pgi, dict) and isinstance(pgi.get("value"), (int, float))):
+        _prev_pgi = _prev_gist.get("pgi")
+        if isinstance(_prev_pgi, dict) and isinstance(_prev_pgi.get("value"), (int, float)):
+            pgi = dict(_prev_pgi, stale=True)
+            print(f"  PGI: FRED svarade inte — behåller förra värdet {pgi['value']} % ({pgi.get('as_of')})")
+        else:
+            pgi = None
+            print("  PGI: FRED svarade inte och inget tidigare värde — utelämnas")
     refresh_news = True
     _prev_news_stamp = _prev_gist.get("news_updated_at", "")
     try:
