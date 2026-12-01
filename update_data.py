@@ -20,6 +20,21 @@ import pytz
 import requests
 import yfinance as yf
 
+
+# Yahoo ger nynoterade bolag värdepapperets formella titel som longName
+# ("Anthropic, PBC Class A Common Stock"). Klipp bort aktieslag-beskrivningen
+# så att bolagsnamnet står kvar; övriga namn lämnas orörda.
+_SECURITY_SUFFIX = re.compile(
+    r"\s+(?:-\s+)?(?:Class\s+[A-Z]\s+)?(?:Common\s+Stock|Common\s+Shares|Ordinary\s+Shares"
+    r"|American\s+Depositary\s+Shares?|Depositary\s+Shares?)\b.*$", re.I)
+
+
+def clean_security_name(name):
+    if not name:
+        return name
+    out = _SECURITY_SUFFIX.sub("", name).strip().rstrip(",").strip()
+    return out or name
+
 # ---------------------------------------------------------------------------
 # Konfiguration
 # ---------------------------------------------------------------------------
@@ -221,7 +236,7 @@ def fetch_stock_data(holdings_list=None) -> list:
 
     for holding in holdings_list:
         ticker_str = holding["ticker"]
-        name = holding["name"]
+        name = clean_security_name(holding["name"])
         currency = holding["currency"]
 
         try:
@@ -695,7 +710,7 @@ def merge_purchases_into_holdings(holdings: list) -> list:
         name = ticker
         try:
             info = yf.Ticker(ticker).info or {}
-            name = info.get("longName") or info.get("shortName") or ticker
+            name = clean_security_name(info.get("longName") or info.get("shortName") or ticker)
         except Exception:
             pass
 
@@ -1035,7 +1050,7 @@ def fetch_watchlist(held_tickers=None) -> list:
                 try:
                     info = tk.info
                     if isinstance(info, dict):
-                        long_name = info.get("longName") or info.get("shortName") or t
+                        long_name = clean_security_name(info.get("longName") or info.get("shortName") or t)
                         sector = info.get("sector") or ""
                         industry = info.get("industry") or ""
                         if not currency:
