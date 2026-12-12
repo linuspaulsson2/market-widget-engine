@@ -622,6 +622,7 @@ def merge_purchases_into_holdings(holdings: list) -> list:
     }
 
     by_ticker = {h["ticker"]: h for h in holdings}
+    shares_updated = 0
 
     # Add new tickers from purchases.json, and update shares/invested for
     # existing tickers so that new purchases are always reflected.
@@ -688,7 +689,12 @@ def merge_purchases_into_holdings(holdings: list) -> list:
             h = by_ticker[ticker]
             old_shares = h.get("shares", 0)
             if old_shares != shares:
-                print(f"    ↻ Updated shares for {ticker}: {old_shares} → {shares}")
+                # Antalet andelar skrivs INTE ut. Det här repot är publikt, och
+                # Actions-loggarna med det: antal x publik kurs = innehavets
+                # värde, alltså precis det beloppen-privat-beslutet skyddar.
+                # Bara räknaren loggas; vilka tickers vi äger är redan publikt
+                # via gisten, men hur mycket är det inte. (2026-12-12)
+                shares_updated += 1
                 # Scale the snapshot value proportionally so the price-change
                 # calculation in fetch_all_holdings() stays correct.
                 if old_shares > 0 and h.get("value", 0):
@@ -746,6 +752,9 @@ def merge_purchases_into_holdings(holdings: list) -> list:
         holdings.append(new_h)
         by_ticker[ticker] = new_h
         print(f"    + New ticker from purchases.json: {ticker} ({sector} / {industry})")
+
+    if shares_updated:
+        print(f"    ↻ Updated shares for {shares_updated} holdings")
 
     # Apply stock_meta overrides to existing holdings
     for ticker, m in meta.items():
