@@ -2943,7 +2943,10 @@ def _amount_guard(public_data: dict, private_data: dict):
     färska kurser; att publicera beloppet går inte att ta tillbaka.
     """
     import re as _re
-    blob = json.dumps(public_data, ensure_ascii=False)
+    # _safe_json, inte json.dumps: nyttolasten bär numpy-typer (bool_, float64)
+    # ur yfinance, och den enkla encodern kastar TypeError på dem. Vakten måste
+    # se exakt den sträng som skrivs till gisten — och den byggs med _safe_json.
+    blob = _safe_json(public_data)
     fynd = []
 
     # Stora tal MED valuta. Bolagsbeskrivningarna bär legitimt "502,000
