@@ -2931,35 +2931,36 @@ def _amount_guard(public_data: dict, private_data: dict):
     split_public_private() strippar fältnamn (AMOUNT_KEYS) och är skottsäker mot
     det. Den kan däremot inte se ett belopp som står mitt i en mening, och det
     var precis så portföljvärdet låg i weekly_summary.text i klartext i den
-    publika feeden. Vakten tittar därför på talen, inte på namnen:
+    publika feeden. Vakten tittar därför på talen, inte på namnen.
 
-      1. generellt: tusentalsseparerade tal (3 770 394 / 3,770,394), som den
-         publika feeden aldrig har legitim anledning att bära — kurser och
-         utdelningar är små tal utan separator;
-      2. specifikt: portföljvärdet och dagsförändringen ur det PRIVATA objektet,
-         i varje format de kan skrivas, separator eller ej.
-
-    Vid fynd skrivs ingenting. Att hoppa över en körning kostar 20 minuters
-    färska kurser; att publicera beloppet går inte att ta tillbaka.
+    Diagnostiken namnger PLATSEN, aldrig talet: det här repot är publikt och
+    dess Actions-loggar med det, så en vakt som skrev ut fyndet hade läckt
+    precis det den finns för att skydda — i samma stund som den larmade.
     """
     import re as _re
-    # _safe_json, inte json.dumps: nyttolasten bär numpy-typer (bool_, float64)
-    # ur yfinance, och den enkla encodern kastar TypeError på dem. Vakten måste
-    # se exakt den sträng som skrivs till gisten — och den byggs med _safe_json.
     blob = _safe_json(public_data)
+    # Var i strukturen står strängen? Toppnyckeln räcker för att hitta felet.
+    karta = {k: _safe_json(v) for k, v in public_data.items()}
+
+    def _plats(s):
+        for k, v in karta.items():
+            if s in v:
+                return k
+        return "okänd nyckel"
+
     fynd = []
 
     # Stora tal MED valuta. Bolagsbeskrivningarna bär legitimt "502,000
-    # employees" och "12,000 stores", så enbart tusentalsavskiljare duger inte
-    # som kriterium — men ett sådant tal följt av kr/SEK är alltid ett belopp.
-    # Punkt är ingen avskiljare här: "0.001" är ett decimaltal.
-    for m in set(_re.findall(
-            r"(?<![\d.])\d{1,3}(?:[  ,]\d{3})+\s*(?:kr|SEK)\b", blob)):
-        fynd.append(f"belopp med valuta i publik feed: {m}")
+    # employees", så enbart tusentalsavskiljare duger inte som kriterium —
+    # men ett sådant tal följt av kr/SEK är alltid ett belopp. Punkt är ingen
+    # avskiljare här: "0.001" är ett decimaltal.
+    for m in set(_re.findall(r"(?<![\d.])\d{1,3}(?:[\u00a0 ,]\d{3})+\s*(?:kr|SEK)\b", blob)):
+        siffror = sum(c.isdigit() for c in m)
+        fynd.append(f"belopp med valuta i {_plats(m)} ({siffror} siffror)")
 
     port = (private_data or {}).get("portfolio", {}) or {}
-    for namn, v in (("portföljvärde", port.get("value_sek")),
-                    ("dagsförändring", port.get("change_sek"))):
+    for namn, v in (("portföljvärdet", port.get("value_sek")),
+                    ("dagsförändringen", port.get("change_sek"))):
         if not isinstance(v, (int, float)) or not v:
             continue
         n = abs(int(round(v)))
@@ -2968,14 +2969,15 @@ def _amount_guard(public_data: dict, private_data: dict):
         for form in (str(n), f"{n:,}", f"{n:,}".replace(",", " "),
                      f"{n:,}".replace(",", "."), f"{n:,}".replace(",", "\u00a0")):
             if form in blob:
-                fynd.append(f"{namn} syns som {form!r}")
+                fynd.append(f"{namn} syns i {_plats(form)} ({len(str(n))} siffror)")
                 break
 
     if fynd:
-        print("  ✗ BELOPPSVAKT — publik gist INTE skriven. "
-              f"{len(fynd)} fynd:")
         for f in sorted(set(fynd))[:8]:
-            print(f"      {f}")
+            print(f"::error::BELOPPSVAKT: {f}")
+        print(f"  \u2717 BELOPPSVAKT — publik gist INTE skriven ({len(set(fynd))} fynd).")
+        print("    Privata skrivningar är redan gjorda; körningen fälls så att "
+              "blockeringen syns i stället för att frysa feeden tyst.")
         return False
     return True
 
@@ -3035,7 +3037,7 @@ def publish_public_gist(public_data: dict, arenas_json: str, private_data: dict 
             return
 
     if not _amount_guard(public_data, private_data or {}):
-        return
+        sys.exit(1)
 
     files = {"market_data.json": {"content": _safe_json(public_data, indent=2)}}
     if arenas_json:
