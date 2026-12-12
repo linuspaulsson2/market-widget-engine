@@ -2178,7 +2178,7 @@ def fetch_portfolio_value() -> dict:
                 value = row[0]
             wb.close()
             if value and isinstance(value, (int, float)):
-                print(f"  Portföljvärde: {value:,.0f} kr")
+                print("  Portföljvärde läst (belopp loggas inte — publikt repo)")
                 return {"value_sek": round(float(value))}
         print("  Ingen DROPBOX_XLSX_URL och ingen lokal fil — hoppar över portfölj")
         return {}
@@ -2200,7 +2200,7 @@ def fetch_portfolio_value() -> dict:
         wb.close()
 
         if value and isinstance(value, (int, float)):
-            print(f"  Portföljvärde: {value:,.0f} kr")
+            print("  Portföljvärde läst (belopp loggas inte — publikt repo)")
             return {"value_sek": round(float(value))}
         else:
             print(f"  VARNING: AU1 = {value} (oväntat format)")
@@ -2420,16 +2420,23 @@ def build_weekly_summary(stocks: list, portfolio: dict, indices: dict) -> dict:
             week_start_val = week_start_val or week_entries[0].get("value")
             week_end_val = week_end_val or week_entries[-1].get("value")
 
+    # Beloppsmeningen byggs SEPARAT och följer aldrig med i "text". Den publika
+    # feeden fick tidigare hela meningen ("Portföljen stängde på N kr") rakt in
+    # i gisten: split_public_private() strippar FÄLTNAMN och kan per definition
+    # inte se ett belopp som står mitt i en mening. Procenten stannar i texten —
+    # procent utan bas avslöjar ingenting. Appen sätter ihop de två igen från
+    # portfolio.json, så användaren ser samma mening som förut.
     summary_parts = []
+    amount_text = ""
     if port_val and week_start_val and week_end_val:
         week_change = week_end_val - week_start_val
         week_pct = (week_change / week_start_val * 100) if week_start_val else 0
         direction = "upp" if week_change >= 0 else "ner"
-        summary_parts.append(
-            f"Portföljen {direction} {abs(week_pct):.1f}% denna vecka ({week_change:+,.0f} kr). Värde: {port_val:,.0f} kr."
-        )
+        summary_parts.append(f"Portföljen {direction} {abs(week_pct):.1f}% denna vecka.")
+        amount_text = (f"Portföljen {direction} {abs(week_pct):.1f}% denna vecka "
+                       f"({week_change:+,.0f} kr). Värde: {port_val:,.0f} kr.")
     elif port_val:
-        summary_parts.append(f"Portföljen stängde på {port_val:,.0f} kr.")
+        amount_text = f"Portföljen stängde på {port_val:,.0f} kr."
 
     if best and best["change_pct"] > 0:
         summary_parts.append(f"Veckans vinnare: {best['name']} +{best['change_pct']:.1f}%.")
@@ -2445,6 +2452,7 @@ def build_weekly_summary(stocks: list, portfolio: dict, indices: dict) -> dict:
 
     return {
         "text": " ".join(summary_parts),
+        "amount_text": amount_text,   # flyttas till portfolio (privat) av anroparen
         "best": best,
         "worst": worst,
     }
@@ -2917,7 +2925,59 @@ def _read_arenas_private() -> str:
         return ""
 
 
-def publish_public_gist(public_data: dict, arenas_json: str):
+def _amount_guard(public_data: dict, private_data: dict):
+    """Sista spärren före den publika gisten: leta efter BELOPP som VÄRDEN.
+
+    split_public_private() strippar fältnamn (AMOUNT_KEYS) och är skottsäker mot
+    det. Den kan däremot inte se ett belopp som står mitt i en mening, och det
+    var precis så portföljvärdet låg i weekly_summary.text i klartext i den
+    publika feeden. Vakten tittar därför på talen, inte på namnen:
+
+      1. generellt: tusentalsseparerade tal (3 770 394 / 3,770,394), som den
+         publika feeden aldrig har legitim anledning att bära — kurser och
+         utdelningar är små tal utan separator;
+      2. specifikt: portföljvärdet och dagsförändringen ur det PRIVATA objektet,
+         i varje format de kan skrivas, separator eller ej.
+
+    Vid fynd skrivs ingenting. Att hoppa över en körning kostar 20 minuters
+    färska kurser; att publicera beloppet går inte att ta tillbaka.
+    """
+    import re as _re
+    blob = json.dumps(public_data, ensure_ascii=False)
+    fynd = []
+
+    # Stora tal MED valuta. Bolagsbeskrivningarna bär legitimt "502,000
+    # employees" och "12,000 stores", så enbart tusentalsavskiljare duger inte
+    # som kriterium — men ett sådant tal följt av kr/SEK är alltid ett belopp.
+    # Punkt är ingen avskiljare här: "0.001" är ett decimaltal.
+    for m in set(_re.findall(
+            r"(?<![\d.])\d{1,3}(?:[  ,]\d{3})+\s*(?:kr|SEK)\b", blob)):
+        fynd.append(f"belopp med valuta i publik feed: {m}")
+
+    port = (private_data or {}).get("portfolio", {}) or {}
+    for namn, v in (("portföljvärde", port.get("value_sek")),
+                    ("dagsförändring", port.get("change_sek"))):
+        if not isinstance(v, (int, float)) or not v:
+            continue
+        n = abs(int(round(v)))
+        if n < 1000:
+            continue
+        for form in (str(n), f"{n:,}", f"{n:,}".replace(",", " "),
+                     f"{n:,}".replace(",", "."), f"{n:,}".replace(",", "\u00a0")):
+            if form in blob:
+                fynd.append(f"{namn} syns som {form!r}")
+                break
+
+    if fynd:
+        print("  ✗ BELOPPSVAKT — publik gist INTE skriven. "
+              f"{len(fynd)} fynd:")
+        for f in sorted(set(fynd))[:8]:
+            print(f"      {f}")
+        return False
+    return True
+
+
+def publish_public_gist(public_data: dict, arenas_json: str, private_data: dict = None):
     """Uppdatera den PUBLIKA gisten (market_data.json utan belopp + arenas.json).
     Best-effort: en saknad gist-token loggar men fäller inte körningen."""
     token = os.environ.get("GIST_TOKEN") or os.environ.get("PUBLIC_GIST_TOKEN")
@@ -2970,6 +3030,9 @@ def publish_public_gist(public_data: dict, arenas_json: str):
         if not _preserved:
             print("  HOPPAR ÖVER publik gist-skrivning — kunde ej läsa live-nyheter (skyddar mot news-wipe)")
             return
+
+    if not _amount_guard(public_data, private_data or {}):
+        return
 
     files = {"market_data.json": {"content": _safe_json(public_data, indent=2)}}
     if arenas_json:
@@ -3260,7 +3323,10 @@ def main():
         live_change_pct = (live_change_sek / (total_val - live_change_sek) * 100) if total_val else 0
         portfolio["change_sek"] = round(live_change_sek)
         portfolio["change_pct"] = round(live_change_pct, 2)
-        print(f"  Daglig förändring (live): {live_change_sek:+,.0f} kr ({live_change_pct:+.2f}%)")
+        # Kronbeloppet skrivs INTE ut. Belopp och procent tillsammans ger
+        # portföljvärdet direkt (belopp / procent x 100), och loggarna i det
+        # här publika repot går att läsa 90 dagar bakåt.
+        print(f"  Daglig förändring (live): {live_change_pct:+.2f}%")
 
     # Guarantee a complete portfolio object even if holdings couldn't be fetched
     # (the app's Portfolio decoder requires all three fields; {} crashes it).
@@ -3274,7 +3340,14 @@ def main():
     # Veckosammanfattning (bara helger)
     weekly_summary = build_weekly_summary(stocks, portfolio, indices)
     if weekly_summary:
-        print(f"\nVeckosammanfattning: {weekly_summary.get('text', '')[:80]}...")
+        # Beloppsmeningen bor i portfolio, som är hela det privata objektet —
+        # split_public_private() tar bort det i sin helhet ur den publika
+        # feeden. Loggen får bara längden: detta repo är publikt, och dess
+        # Actions-loggar med det.
+        _amt = weekly_summary.pop("amount_text", "")
+        if _amt:
+            portfolio["weekly_amount_text"] = _amt
+        print(f"\nVeckosammanfattning: {len(weekly_summary.get('text', ''))} tecken (belopp privat)")
 
     # Bolagsinfo (beskrivning + 6 nyckeltal) för detaljvyn — cachad i gisten.
     # Får aldrig fälla hela körningen: vid fel behåller vi förra gistens cache.
@@ -3324,7 +3397,7 @@ def main():
     public_data, private_data = split_public_private(data)
     _gh_put_private("portfolio.json", _safe_json(private_data, indent=2),
                     f"Update portfolio.json ({data.get('updated_at', '')})")
-    publish_public_gist(public_data, _read_arenas_private())
+    publish_public_gist(public_data, _read_arenas_private(), private_data)
     print("\nKlart!")
 
 
