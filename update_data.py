@@ -2948,6 +2948,12 @@ def _amount_guard(public_data: dict, private_data: dict):
                 return k
         return "okänd nyckel"
 
+    def _plats_re(mönster):
+        for k, v in karta.items():
+            if _re.search(mönster, v):
+                return k
+        return "okänd nyckel"
+
     fynd = []
 
     # Stora tal MED valuta. Bolagsbeskrivningarna bär legitimt "502,000
@@ -2966,10 +2972,27 @@ def _amount_guard(public_data: dict, private_data: dict):
         n = abs(int(round(v)))
         if n < 1000:
             continue
-        for form in (str(n), f"{n:,}", f"{n:,}".replace(",", " "),
+        rå = str(n)
+        # Alla former kräver siffergränser. Utan dem matchar ett femsiffrigt
+        # belopp inuti ett längre tal: ASML:s netMargin (0,3xxxx) råkade bära
+        # dagsförändringens siffror i sina decimaler och fällde en körning
+        # som inte läckte något.
+        kandidater = []
+        for form in (f"{n:,}", f"{n:,}".replace(",", " "),
                      f"{n:,}".replace(",", "."), f"{n:,}".replace(",", "\u00a0")):
-            if form in blob:
-                fynd.append(f"{namn} syns i {_plats(form)} ({len(str(n))} siffror)")
+            kandidater.append((form, rf"(?<!\d){_re.escape(form)}(?!\d)"))
+        # Separatorlöst duger som ensamt indicium bara för tal som är långa nog
+        # att inte uppstå av en slump. Femsiffriga heltal står legitimt överallt
+        # i company_info (anställda, datapunkter) — 20-minuterskörningar året om
+        # gör en sådan kollision till ett återkommande falsklarm, och en vakt
+        # som larmar på slump slutar man tro på.
+        if len(rå) >= 7:
+            kandidater.append((rå, rf"(?<!\d){rå}(?!\d)"))
+        # ...men separatorlöst MED valuta efter är alltid ett belopp.
+        kandidater.append((rå, rf"(?<!\d){rå}(?!\d)\s*(?:kr|SEK)\b"))
+        for form, mönster in kandidater:
+            if _re.search(mönster, blob):
+                fynd.append(f"{namn} syns i {_plats_re(mönster)} ({len(rå)} siffror)")
                 break
 
     if fynd:
